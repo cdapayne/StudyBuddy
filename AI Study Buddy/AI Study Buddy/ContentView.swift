@@ -15,7 +15,9 @@ struct ContentView: View {
             BubbleBackground()
 
             VStack(spacing: 24) {
-                header
+                if viewModel.phase == .entry {
+                    header
+                }
 
                 ScrollView {
                     VStack(spacing: 28) {
@@ -90,8 +92,7 @@ private struct EntryView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.bubbleText)
 
-            TextField("e.g. \(SampleTests.defaultCode)", text: $viewModel.code)
-                .textInputAutocapitalization(.never)
+            TextField("e.g. baseball", text: $viewModel.code)
                 .disableAutocorrection(true)
                 .padding()
                 .background(
@@ -131,7 +132,7 @@ private struct EntryView: View {
                     Image(systemName: "lightbulb.fill")
                         .font(.title2)
                         .foregroundStyle(Color.bubbleYellow)
-                    Text("Need a code? Try \"\(SampleTests.defaultCode)\" for a built-in practice quiz.")
+                    Text("Need a code? Try \"baseball\" for a live practice quiz.")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(Color.bubbleText.opacity(0.85))
                         .multilineTextAlignment(.leading)
@@ -177,25 +178,35 @@ private struct QuizFlowView: View {
                     response: Binding(
                         get: { viewModel.responses[question.id] },
                         set: { viewModel.update(answer: $0, for: question) }
-                    )
+                    ),
+                    onAnswered: {
+                        // For single-choice, auto-advance unless last question
+                        if question.type == .multipleChoice || question.type == .unknown {
+                            if !viewModel.isOnLastQuestion {
+                                viewModel.advance()
+                            }
+                        }
+                    }
                 )
 
                 HStack(spacing: 16) {
-                    Button(action: viewModel.goToPreviousQuestion) {
-                        Label("Back", systemImage: "arrow.left")
-                            .font(.headline)
+                    if viewModel.currentIndex > 0 {
+                        Button(action: viewModel.goToPreviousQuestion) {
+                            Label("Back", systemImage: "arrow.left")
+                                .font(.headline)
+                        }
+                        .buttonStyle(BubblyButtonStyle(gradient: .secondary))
                     }
-                    .buttonStyle(BubblyButtonStyle(gradient: .secondary))
-                    .disabled(viewModel.currentIndex == 0)
-
                     Spacer()
-
-                    Button(action: viewModel.advance) {
-                        Label(viewModel.isOnLastQuestion ? "See My Score" : "Next", systemImage: viewModel.isOnLastQuestion ? "checkmark.circle.fill" : "arrow.right")
-                            .font(.headline)
+                    // Only show Next/See My Score for multi-select or write-in
+                    if question.type == .selectEach || question.type == .writeIn || viewModel.isOnLastQuestion {
+                        Button(action: viewModel.advance) {
+                            Label(viewModel.isOnLastQuestion ? "See My Score" : "Next", systemImage: viewModel.isOnLastQuestion ? "checkmark.circle.fill" : "arrow.right")
+                                .font(.headline)
+                        }
+                        .buttonStyle(BubblyButtonStyle(gradient: .primary))
+                        .disabled(!viewModel.canAdvance)
                     }
-                    .buttonStyle(BubblyButtonStyle(gradient: .primary))
-                    .disabled(!viewModel.canAdvance)
                 }
             }
         }
@@ -210,6 +221,7 @@ private struct QuizFlowView: View {
 private struct QuestionCardView: View {
     let question: Question
     @Binding var response: AnswerSubmission?
+    var onAnswered: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -283,6 +295,7 @@ private struct QuestionCardView: View {
                             response = nil
                         } else {
                             response = .single(option.letter)
+                            onAnswered?()
                         }
                     }
                 }
@@ -601,7 +614,7 @@ private struct BubblyButtonStyle: ButtonStyle {
             .animation(.easeOut(duration: 0.16), value: configuration.isPressed)
     }
 
-    private func background(_ isPressed: Bool) -> LinearGradient {
+    private func background(_ isPressed: Bool) -> some View {
         let colors: [Color]
         switch gradient {
         case .primary:
@@ -611,9 +624,8 @@ private struct BubblyButtonStyle: ButtonStyle {
         case .accent:
             colors = [Color.bubbleGreen, Color.bubbleBlue]
         }
-
-        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-            .opacity(isPressed ? 0.8 : 1.0)
+        let gradientView = LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+        return isPressed ? AnyView(gradientView.opacity(0.8)) : AnyView(gradientView)
     }
 
     private func shadowColor(_ isPressed: Bool) -> Color {
@@ -692,7 +704,7 @@ final class QuizViewModel: ObservableObject {
                 let decoder = JSONDecoder()
                 let decoded = try decoder.decode([Question].self, from: data)
 
-                try await MainActor.run {
+                await MainActor.run {
                     guard !decoded.isEmpty else {
                         isLoading = false
                         alert = AlertContent(title: "No Questions Found", message: "We couldn't find any questions in that test file just yet.", buttonTitle: "Try another code")
@@ -937,6 +949,37 @@ struct Question: Codable, Identifiable, Hashable {
         let rawType = (try container.decodeIfPresent(String.self, forKey: .type)) ?? "multiple choice"
         type = QuestionType(rawValue: rawType)
         path = (try container.decodeIfPresent(String.self, forKey: .path)) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(question, forKey: .question)
+        try container.encode(answer, forKey: .answer)
+        try container.encode(explanation, forKey: .explanation)
+        try container.encodeIfPresent(pictureURL, forKey: .pictureURL)
+        try container.encodeIfPresent(optionA, forKey: .optionA)
+        try container.encodeIfPresent(optionB, forKey: .optionB)
+        try container.encodeIfPresent(optionC, forKey: .optionC)
+        try container.encodeIfPresent(optionD, forKey: .optionD)
+        try container.encodeIfPresent(optionE, forKey: .optionE)
+        try container.encodeIfPresent(optionF, forKey: .optionF)
+        try container.encodeIfPresent(optionG, forKey: .optionG)
+        try container.encode(testName, forKey: .testName)
+        try container.encode(contentType, forKey: .contentType)
+        try container.encode(title, forKey: .title)
+        try container.encode(item, forKey: .item)
+        // Store the raw value for type
+        switch type {
+        case .multipleChoice:
+            try container.encode("multiple choice", forKey: .type)
+        case .selectEach:
+            try container.encode("select each", forKey: .type)
+        case .writeIn:
+            try container.encode("write in", forKey: .type)
+        case .unknown:
+            try container.encode("unknown", forKey: .type)
+        }
+        try container.encode(path, forKey: .path)
     }
 
     var options: [ChoiceOption] {
@@ -1188,24 +1231,39 @@ struct AlertContent: Identifiable {
 enum QuizLoader {
     enum LoaderError: LocalizedError {
         case notFound
+        case networkError(String)
 
         var errorDescription: String? {
             switch self {
             case .notFound:
                 return "We couldn’t find a JSON file with that code yet."
+            case .networkError(let message):
+                return "Network error: \(message)"
             }
         }
     }
 
     static func loadTest(named code: String) async throws -> Data {
+        if code.lowercased() == "baseball" {
+            guard let url = URL(string: "https://www.paynebrain.com/baseball.json") else {
+                throw LoaderError.notFound
+            }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+                    throw LoaderError.networkError("Invalid server response.")
+                }
+                return data
+            } catch {
+                throw LoaderError.networkError(error.localizedDescription)
+            }
+        }
         if let bundleURL = Bundle.main.url(forResource: code, withExtension: "json") {
             return try Data(contentsOf: bundleURL)
         }
-
         if let sample = SampleTests.tests[code.lowercased()] {
             return sample
         }
-
         throw LoaderError.notFound
     }
 }
