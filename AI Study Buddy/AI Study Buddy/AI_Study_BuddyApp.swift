@@ -12,6 +12,7 @@ struct AI_Study_BuddyApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .preferredColorScheme(.dark)
         }
     }
 }
